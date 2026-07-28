@@ -79,15 +79,13 @@ func run(log *slog.Logger) error {
 		WriteTimeout: generateTimeout + 30*time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
+	healthProbeTimeout, err := durationOr("HEALTH_PROBE_TIMEOUT", 2*time.Second)
+	if err != nil {
+		return err
+	}
 	health := &http.Server{
-		Addr: ":" + healthPort,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/healthz" {
-				http.NotFound(w, r)
-				return
-			}
-			w.WriteHeader(http.StatusOK)
-		}),
+		Addr:              ":" + healthPort,
+		Handler:           healthHandler("http://127.0.0.1:"+port+server.LivenessPath, healthProbeTimeout, log),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -115,6 +113,36 @@ func run(log *slog.Logger) error {
 			err = nil
 		}
 		return err
+	}
+}
+
+// healthHandler answers /healthz by probing the main server over loopback at
+// probeURL. Returning 200 only when the main handler actually responds means
+// a process that is alive but wedged — not crashed, so the entrypoint
+// supervisor never notices — still fails its health check and gets restarted.
+// A transport error or a slow response past timeout is treated as unhealthy;
+// any HTTP status back (even 4xx) proves the serving path is dispatching.
+func healthHandler(probeURL string, timeout time.Duration, log *slog.Logger) http.HandlerFunc {
+	client := &http.Client{Timeout: timeout}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, probeURL, nil)
+		if err != nil {
+			log.Error("health probe request", "error", err)
+			http.Error(w, "unhealthy", http.StatusServiceUnavailable)
+			return
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			log.Warn("health probe failed", "error", err)
+			http.Error(w, "unhealthy", http.StatusServiceUnavailable)
+			return
+		}
+		resp.Body.Close()
+		w.WriteHeader(http.StatusOK)
 	}
 }
 
