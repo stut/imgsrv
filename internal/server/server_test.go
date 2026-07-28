@@ -22,6 +22,7 @@ type stubProcessor struct {
 	calls atomic.Int64
 	block chan struct{} // if non-nil, Process waits until closed
 	fail  bool
+	panic bool
 }
 
 func (p *stubProcessor) Process(ctx context.Context, srcPath, dstPath string, tok token.Token, format Format, quality int) error {
@@ -32,6 +33,9 @@ func (p *stubProcessor) Process(ctx context.Context, srcPath, dstPath string, to
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+	if p.panic {
+		panic("simulated govips crash")
 	}
 	if p.fail {
 		return fmt.Errorf("boom")
@@ -115,8 +119,14 @@ func TestOriginalTokenQuality(t *testing.T) {
 
 func TestMissingOriginal404(t *testing.T) {
 	s, _, _ := newTestServer(t, &stubProcessor{})
-	if rec := get(t, s, "/holiday/nope-400.webp"); rec.Code != http.StatusNotFound {
+	rec := get(t, s, "/holiday/nope-400.webp")
+	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
+	}
+	// A 404 must be uncacheable, or Cloudflare pins it for minutes while the
+	// original is still uploading.
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
 }
 
@@ -210,6 +220,19 @@ func TestProcessingFailure500(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Join(cache, "holiday"))
 	if len(entries) != 0 {
 		t.Errorf("cache dir has %d entries after failure, want 0", len(entries))
+	}
+}
+
+func TestPanicRecovered500(t *testing.T) {
+	// A panic in generation (e.g. a govips cgo crash) must become a clean,
+	// uncacheable 500, not a dropped connection that Cloudflare reports as 520.
+	s, _, _ := newTestServer(t, &stubProcessor{panic: true})
+	rec := get(t, s, "/holiday/photo-400.webp")
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", rec.Code)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
 }
 
