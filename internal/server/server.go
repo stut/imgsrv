@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -66,8 +67,30 @@ func New(cfg config.Config, originalsRoot, cacheRoot string, proc Processor, max
 
 const cacheControl = "public, max-age=31536000, immutable"
 
+// noStore keeps errors and redirects out of downstream caches. Cloudflare
+// caches 404/410 for a few minutes by default when the origin sends no
+// Cache-Control, which pins a "not found" for a derivative whose original
+// is still uploading. Only serveFile's success path overrides this.
+const noStore = "no-store"
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("request", "method", r.Method, "path", r.URL.Path)
+
+	// Default every response to uncacheable; serveFile opts the 200 back in.
+	w.Header().Set("Cache-Control", noStore)
+
+	// A panic anywhere below (govips is cgo and can panic on bad input) would
+	// otherwise let net/http tear the connection down with no response, which
+	// Cloudflare reports as a 520. Turn it into a clean, uncacheable 500. Only
+	// works if nothing has been written yet; that holds for the generation
+	// path, where the panic happens before serveFile writes.
+	defer func() {
+		if v := recover(); v != nil {
+			s.log.Error("panic serving request", "path", r.URL.Path, "value", v,
+				"stack", string(debug.Stack()))
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+		}
+	}()
 
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
