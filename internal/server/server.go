@@ -73,7 +73,21 @@ const cacheControl = "public, max-age=31536000, immutable"
 // is still uploading. Only serveFile's success path overrides this.
 const noStore = "no-store"
 
+// LivenessPath is an internal readiness probe target. The health server on
+// its own port dials it over loopback to confirm this main handler is
+// actually accepting and dispatching requests — a process that is alive but
+// wedged (accept loop or request dispatch deadlocked) fails here even though
+// it hasn't died, so the orchestrator can restart it. Matched exactly and
+// answered before any other work; public traffic, which nginx always
+// prefixes with "/<host>/", can never reach a bare "/livez".
+const LivenessPath = "/livez"
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == LivenessPath {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
 	s.log.Info("request", "method", r.Method, "path", r.URL.Path)
 
 	// Default every response to uncacheable; serveFile opts the 200 back in.

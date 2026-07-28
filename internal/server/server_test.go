@@ -236,6 +236,15 @@ func TestPanicRecovered500(t *testing.T) {
 	}
 }
 
+func TestLivenessProbe(t *testing.T) {
+	// /livez answers 200 without touching the processor or filesystem, so a
+	// broken processor can't make a live-but-idle server look unhealthy.
+	s, _, _ := newTestServer(t, &stubProcessor{fail: true})
+	if rec := get(t, s, LivenessPath); rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200", rec.Code)
+	}
+}
+
 func TestMethodNotAllowed(t *testing.T) {
 	s, _, _ := newTestServer(t, &stubProcessor{})
 	rec := httptest.NewRecorder()
